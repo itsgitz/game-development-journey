@@ -29,7 +29,7 @@ Stack Tower has one endless Run. Speed grows with every Block, and the only aim 
 
 ### Menu
 
-- The menu shows two buttons: **Levels** and **Endless**.
+- The menu shows three buttons: **Levels**, **Endless** and **How to play**.
 - **Endless** starts the current game, without changes.
 - **Levels** opens the Level select screen.
 
@@ -68,6 +68,11 @@ Stack Tower has one endless Run. Speed grows with every Block, and the only aim 
 - Same as the current game: `START_SPEED` 220, `SPEED_GROWTH` 1.04, `BASE_W` 240, `PERFECT_TOL` 4.
 - HUD shows the plain score. Game over panel stays as now.
 - Best score stays in `localStorage` key `stackTowerBest`.
+
+### How to play
+
+- The menu shows **Levels**, **Endless** and **How to play**, in that order.
+- **How to play** opens a panel with four lines (Drop, cut-off, Perfect and Combo growth, Levels vs Endless) and a **Back** button. It opens only from the button.
 
 ### Pause
 
@@ -122,7 +127,7 @@ Add:
 
 ## Acceptance criteria
 
-1. Menu shows **Levels** and **Endless**. **Endless** plays the same as before.
+1. Menu shows **Levels**, **Endless** and **How to play**. **Endless** plays the same as before.
 2. Level select shows 10 tiles with correct locked, open and cleared states.
 3. On a new browser profile, only Level 1 is open.
 4. Clearing Level N opens Level N+1, and the state survives a page reload.
