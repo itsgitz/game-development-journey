@@ -4,25 +4,32 @@ A one-tap tower stacking game for phones and desktop, built with plain HTML5 Can
 
 ## How to play
 
+- From the menu, pick a **Level** (each with its own **Goal**) or **Endless**.
 - Tap anywhere (or press **Space**) to drop the sliding floor onto the tower.
 - Whatever hangs over the edge gets cut off, so the tower narrows.
 - Land within a few pixels for a **Perfect!** — three in a row grows the floor back.
 - Keep climbing: the sky turns from day to sunset to a starry night.
 
-## Run locally
+## Deploy
 
+Static files, no build step.
+
+### Vercel
+1. In Vercel, choose **Add New → Project** and import `itsgitz/game-development-journey`.
+2. Set **Root Directory** to `stack-tower`.
+3. Set **Framework Preset** to **Other**. Leave the build command and output directory empty.
+4. Deploy. No `vercel.json` is needed.
+
+Pushes to `master` deploy to production. Each pull request gets a preview URL.
+
+### Run locally
 Just open `index.html` in a browser, or serve the folder:
 
-```bash
-npx serve .
+```sh
+npx serve stack-tower
+# or
+python3 -m http.server -d stack-tower
 ```
-
-## Deploy to Vercel
-
-1. Push this repository to GitHub.
-2. In Vercel, click **Add New → Project** and import the repository.
-3. Framework preset: **Other**. Leave build command and output directory empty.
-4. Click **Deploy**. Every push to `main` redeploys automatically.
 
 ## What's inside
 
