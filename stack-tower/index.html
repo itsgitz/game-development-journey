@@ -1,0 +1,1281 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stack tower</title>
+<meta name="claude:search" content="A one-tap Stack tower game for phones: you build a skyscraper floor by floor, tapping to drop each sliding floor onto the tower, with overhangs cut off so it narrows. Floors have windows, the street has trees and a distant city skyline, and the sky moves from day through sunset to a starry night as the tower rises past the clouds. Similar to the mobile game Stack or Tower Bloxx, built with plain HTML5 Canvas.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    color-scheme: dark;
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    min-height: 100dvh;
+    background: #05060a;
+    display: flex;
+    justify-content: center;
+    font-family: 'Fredoka', system-ui, -apple-system, 'Segoe UI', sans-serif;
+    color: #fff;
+  }
+
+  /* The game area: full viewport height on phones, capped width on desktop */
+  #game {
+    position: relative;
+    width: 100%;
+    max-width: 480px;
+    height: 100vh;
+    height: 100dvh;
+    overflow: hidden;
+    background: #0b0d16;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+
+  /* Menu and game-over panels sit on top of the canvas */
+  .overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    padding: 24px;
+    text-align: center;
+    background: rgba(5, 6, 12, 0.55);
+  }
+
+  .overlay.hidden { display: none; }
+
+  .overlay h1 { margin: 0; font-size: 44px; letter-spacing: 1px; }
+  .overlay h2 { margin: 0; font-size: 36px; }
+
+  .stats { margin: 0; font-size: 20px; opacity: 0.85; }
+
+  button.big {
+    min-height: 44px;
+    min-width: 200px;
+    padding: 12px 28px;
+    border: 0;
+    border-radius: 14px;
+    background: #ffd166;
+    color: #1d1b16;
+    font: inherit;
+    font-size: 20px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  button.big:focus-visible {
+    outline: 3px solid #fff;
+    outline-offset: 3px;
+  }
+</style>
+</head>
+<body>
+<div id="game">
+  <canvas id="canvas"></canvas>
+
+  <div id="menu" class="overlay">
+    <h1>Stack tower</h1>
+    <p class="stats">Best <span id="menuBest">0</span></p>
+    <button id="menuBtn" class="big" type="button">Tap to start</button>
+  </div>
+
+  <div id="over" class="overlay hidden">
+    <h2>Game over</h2>
+    <p class="stats">Score <span id="overScore">0</span> &middot; Best <span id="overBest">0</span></p>
+    <button id="overBtn" class="big" type="button">Play again</button>
+  </div>
+</div>
+
+<script>
+'use strict';
+{
+  // =========================================================
+  // 1. CONSTANTS - tuning knobs live here
+  // =========================================================
+  const WORLD_W = 400;              // fixed logical width of the game world
+  const BASE_W = WORLD_W * 0.6;     // base block = 60% of world width (240)
+  const BLOCK_H = 28;               // height of one block (world units)
+  const GROUND_GAP = 60;            // space between the base block and the bottom of the world
+  const START_SPEED = 220;          // moving block speed in world px per second
+  const MAX_SPEED = 700;            // speed cap
+  const SPEED_GROWTH = 1.04;        // speed grows 4% per placed block
+  const GRAVITY = 1800;             // px/s^2 pulling falling pieces down
+  const PERFECT_TOL = 4;            // left edges closer than this count as "perfect"
+  const PERFECT_STREAK = 3;         // every 3 perfects in a row grows the block
+  const GROW_AMOUNT = 10;           // px added on growth
+  const START_HUE = 200;            // hue of the base block
+  const FOCUS_Y = 0.3;              // camera keeps the moving block 30% from the top of the screen
+  const MAX_DT = 0.05;              // cap on frame time in seconds (stops huge jumps after tab switches)
+  const BEST_KEY = 'stackTowerBest';
+  const reduceMotion = window.matchMedia
+    ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    : false;
+
+  // ---- Visual-only constants (scenery and windows) ----
+  const TAU = Math.PI * 2;          // one full turn in radians (used for circles)
+  const CLOUD_PARALLAX = 0.6;       // clouds move at 60% of the camera speed (far away = slower)
+  const SKYLINE_PARALLAX = 0.5;     // the distant city moves at 50% of the camera speed
+  const WIN_PITCH = 16;             // windows sit on a global grid, one slot every 16 world units
+  const WIN_W = 9;                  // window width
+  const WIN_H = 13;                 // window height
+  const WIN_MARGIN = 4;             // minimum gap between a window and the edge of its floor
+
+  // Sky colour keyframes, by altitude (how far the camera has climbed).
+  // The sky blends smoothly between neighbouring keyframes.
+  const SKY_KEYS = [
+    { alt: 0,    top: '#5fb2f0', bottom: '#bfe6ff' },  // day
+    { alt: 1500, top: '#f59e6b', bottom: '#ffd8a0' },  // golden hour
+    { alt: 3000, top: '#4b3a7a', bottom: '#c06c84' },  // dusk
+    { alt: 4500, top: '#0b1030', bottom: '#1f2a5a' }   // night
+  ];
+
+  // =========================================================
+  // 2. DOM REFERENCES
+  // =========================================================
+  const gameEl = document.getElementById('game');
+  const canvas = document.getElementById('canvas');
+  const ctx = canvas.getContext('2d');
+  const menuEl = document.getElementById('menu');
+  const overEl = document.getElementById('over');
+  const menuBestEl = document.getElementById('menuBest');
+  const overScoreEl = document.getElementById('overScore');
+  const overBestEl = document.getElementById('overBest');
+  const menuBtn = document.getElementById('menuBtn');
+  const overBtn = document.getElementById('overBtn');
+
+  // =========================================================
+  // 3. GAME STATE
+  // =========================================================
+  let state = 'menu';       // 'menu' | 'play' | 'over'
+  let dpr = 1;              // device pixel ratio (for sharp drawing on retina screens)
+  let scale = 1;            // CSS pixels per world unit
+  let worldH = 800;         // how many world units fit vertically (depends on aspect ratio)
+
+  let stack = [];           // placed blocks; index 0 is the base, last index is the top
+  let movingActive = false; // is there a block sliding right now?
+  let movingX = 0;          // left edge of the sliding block (world units)
+  let movingW = BASE_W;     // width of the sliding block (same as the top block)
+  let movingDir = 1;        // +1 moving right, -1 moving left
+  let movingSeed = 0;       // random seed of the sliding block (its floor look)
+  let speed = START_SPEED;  // current slide speed
+
+  let score = 0;            // number of blocks the player has placed
+  let best = 0;             // best score ever (saved in localStorage)
+  let combo = 0;            // perfect drops in a row
+
+  let falling = [];         // cut-off pieces that fall with gravity
+  let popups = [];          // floating "Perfect!" texts
+  let ripples = [];         // small rings where the player tapped
+
+  let camY = 0;             // camera top edge in world units (smoothly follows the tower)
+  let camTarget = 0;        // where the camera wants to be
+
+  let shakeT = 0;           // time left on the screen shake
+  let shakeMag = 0;         // strength of the shake
+  let overDelay = 0;        // short pause before the game-over panel appears
+
+  let time = 0;             // total seconds of animation time (for twinkles, clouds, blinking)
+
+  // =========================================================
+  // 4. HELPERS
+  // =========================================================
+
+  // Keep v between lo and hi
+  function clamp(v, lo, hi) {
+    return Math.max(lo, Math.min(hi, v));
+  }
+
+  // Hue of the block at index i: shifts gradually as the tower grows
+  function hueFor(i) {
+    return (START_HUE + i * 8) % 360;
+  }
+
+  // Screen-space row position (world y, top edge) for row index `row`.
+  // Row 0 is the base; higher rows sit higher on screen (smaller y).
+  function blockY(row) {
+    return worldH - GROUND_GAP - (row + 1) * BLOCK_H;
+  }
+
+  // World y of the top edge of the grass strip (the base sits right on it)
+  function groundY() {
+    return worldH - GROUND_GAP;
+  }
+
+  // How high the camera has climbed. camY is zero or negative, so flip the sign.
+  function altitude() {
+    return Math.max(0, -camY);
+  }
+
+  // Start a screen shake (skipped when the player prefers reduced motion)
+  function shake(mag) {
+    if (reduceMotion) return;
+    shakeMag = mag;
+    shakeT = 0.25;
+  }
+
+  // Show one overlay: 'menu', 'over', or 'none' (both hidden)
+  function showOverlay(which) {
+    menuEl.classList.toggle('hidden', which !== 'menu');
+    overEl.classList.toggle('hidden', which !== 'over');
+  }
+
+  // Convert a pointer event's client coordinates into world coordinates.
+  // Steps: subtract the canvas's on-page position, divide by scale to get
+  // world units, then add the camera offset because the camera is scrolled.
+  function toWorld(e) {
+    const r = canvas.getBoundingClientRect();
+    return {
+      x: (e.clientX - r.left) / scale,
+      y: (e.clientY - r.top) / scale + camY
+    };
+  }
+
+  // ---- Seeded randomness (so the scenery never flickers) ----
+
+  // mulberry32: a tiny seeded random number generator.
+  // Give it an integer seed and it returns a function. Each call of that
+  // function gives a number in [0, 1). The same seed always produces the
+  // same sequence, so the "random" scenery is identical on every frame.
+  function mulberry32(seed) {
+    let a = seed >>> 0;
+    return function () {
+      a = (a + 0x6D2B79F5) >>> 0;
+      let t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  // hash(a, b): a stateless "random" number in [0, 1) made from two integers.
+  // Unlike the generator above it has no memory, so hash(5, 2) is always the
+  // same. We use it when we need a fixed random value for a grid slot.
+  function hash(a, b) {
+    let h = (Math.imul(a | 0, 374761393) + Math.imul(b | 0, 668265263)) | 0;
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    h ^= h >>> 16;
+    return (h >>> 0) / 4294967296;
+  }
+
+  // A new random integer seed for a block (made once, when the block is created)
+  function newSeed() {
+    return Math.floor(Math.random() * 1000000000);
+  }
+
+  // Wrap v into the range [lo, hi). Used so clouds drift forever without ending.
+  function wrapRange(v, lo, hi) {
+    const span = hi - lo;
+    return lo + ((((v - lo) % span) + span) % span);
+  }
+
+  // ---- Colour helpers ----
+
+  // '#rrggbb' -> [r, g, b] numbers from 0 to 255
+  function hexToRgb(hex) {
+    const n = parseInt(hex.slice(1), 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+
+  // Blend two hex colours. t = 0 gives a, t = 1 gives b, 0.5 is halfway.
+  // Each channel (red, green, blue) is blended on its own.
+  function lerpColor(a, b, t) {
+    const A = hexToRgb(a);
+    const B = hexToRgb(b);
+    const r = Math.round(A[0] + (B[0] - A[0]) * t);
+    const g = Math.round(A[1] + (B[1] - A[1]) * t);
+    const bl = Math.round(A[2] + (B[2] - A[2]) * t);
+    return `rgb(${r}, ${g}, ${bl})`;
+  }
+
+  // Top and bottom sky colours for a given altitude
+  function skyAt(alt) {
+    for (let i = 0; i < SKY_KEYS.length - 1; i++) {
+      const a = SKY_KEYS[i];
+      const b = SKY_KEYS[i + 1];
+      if (alt <= b.alt) {
+        // t = how far we are between keyframe a (0) and keyframe b (1)
+        const t = (alt - a.alt) / (b.alt - a.alt);
+        return { top: lerpColor(a.top, b.top, t), bottom: lerpColor(a.bottom, b.bottom, t) };
+      }
+    }
+    const last = SKY_KEYS[SKY_KEYS.length - 1];
+    return { top: last.top, bottom: last.bottom };
+  }
+
+  // 0 in daylight, 1 at full night. Used to darken the city, lamps and clouds.
+  function nightness(alt) {
+    return clamp((alt - 3000) / 1500, 0, 1);
+  }
+
+  // =========================================================
+  // 5. SOUND (Web Audio API)
+  // =========================================================
+  // The AudioContext is created only inside a user tap (browsers require it).
+  let audioCtx = null;
+
+  function ensureAudio() {
+    try {
+      if (!audioCtx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;
+        audioCtx = new AC();
+      }
+      if (audioCtx.state === 'suspended') {
+        audioCtx.resume().catch(() => {});
+      }
+    } catch (e) {
+      audioCtx = null; // no audio is fine, the game still works
+    }
+  }
+
+  // A short beep: an oscillator (sine or square wave) with a quick fade-out
+  function beep(freq, type, dur, vol) {
+    if (!audioCtx) return;
+    try {
+      const t = audioCtx.currentTime;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(vol, t);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(t);
+      osc.stop(t + dur + 0.02);
+    } catch (e) {
+      // ignore audio errors
+    }
+  }
+
+  // =========================================================
+  // 6. BEST SCORE STORAGE (localStorage, wrapped in try/catch)
+  // =========================================================
+  function loadBest() {
+    try {
+      return parseInt(localStorage.getItem(BEST_KEY), 10) || 0;
+    } catch (e) {
+      return 0; // private mode or storage disabled
+    }
+  }
+
+  function saveBest() {
+    try {
+      localStorage.setItem(BEST_KEY, String(best));
+    } catch (e) {
+      // ignore
+    }
+  }
+
+  // =========================================================
+  // 7. SETUP: canvas size and aspect ratio
+  // =========================================================
+  // The world is always 400 units wide. Its height follows the screen's
+  // aspect ratio, so taller phones see more of the tower.
+  function resize() {
+    const cssW = gameEl.clientWidth;
+    const cssH = gameEl.clientHeight;
+    if (!cssW || !cssH) return;
+
+    dpr = window.devicePixelRatio || 1;
+    // Backing store in device pixels, shown at CSS size
+    canvas.width = Math.round(cssW * dpr);
+    canvas.height = Math.round(cssH * dpr);
+
+    scale = cssW / WORLD_W;     // CSS px per world unit
+    worldH = cssH / scale;      // world units visible vertically
+  }
+
+  // =========================================================
+  // 8. SCENERY (generated once at start-up from fixed seeds)
+  // =========================================================
+  // Everything here is random-looking but fixed: the same seed gives the
+  // same stars, skyline, trees and clouds on every visit and every frame.
+
+  // Stars: positions are fractions of the screen (0..1), so they stay put
+  function makeStars() {
+    const r = mulberry32(777);
+    const list = [];
+    for (let i = 0; i < 80; i++) {
+      list.push({
+        x: r(),                 // 0..1 across the screen
+        y: r() * 0.6,           // only the upper part of the screen
+        size: 0.6 + r() * 1.2,
+        speed: 1 + r() * 2.5,   // twinkle speed
+        phase: r() * TAU        // offset so the stars don't blink together
+      });
+    }
+    return list;
+  }
+
+  // Distant city: 12 flat buildings of different heights. x and h are in
+  // world units, measured from the ground line upwards.
+  function makeSkyline() {
+    const r = mulberry32(99);
+    const list = [];
+    const count = 12;
+    for (let i = 0; i < count; i++) {
+      const w = 26 + r() * 22;
+      const x = -20 + (i / count) * (WORLD_W + 40) + r() * 8;
+      const h = 70 + r() * 130;
+      const lights = [];
+      const n = 3 + Math.floor(r() * 4);   // 3-6 tiny lit windows per building
+      for (let j = 0; j < n; j++) {
+        lights.push({ dx: 4 + r() * (w - 10), dy: 10 + r() * (h - 20) });  // offsets from top-left
+      }
+      list.push({ x: x, w: w, h: h, lights: lights });
+    }
+    return list;
+  }
+
+  // Street trees: two left of the base, two right. x is the trunk centre.
+  // puff.dy is measured from the ground line (negative = up).
+  function makeTrees() {
+    const r = mulberry32(4242);
+    const trunkXs = [20, 52, 348, 380];
+    return trunkXs.map((x) => {
+      const crown = 9 + r() * 5;           // crown radius
+      const trunkH = 13 + r() * 9;         // trunk height
+      const n = 2 + Math.floor(r() * 2);   // 2 or 3 overlapping circles
+      const puffs = [];
+      for (let j = 0; j < n; j++) {
+        puffs.push({
+          dx: (j - (n - 1) / 2) * crown * 0.7,
+          dy: -trunkH - crown * 0.8 - r() * crown * 0.3,
+          rr: crown * (0.75 + r() * 0.35),
+          color: r() < 0.5 ? '#3f9e4d' : '#4fb85c'
+        });
+      }
+      return { x: x, trunkH: trunkH, puffs: puffs };
+    });
+  }
+
+  // Clouds: about one every 180 world units of height, from just above the
+  // skyline up to altitude 6000. alt = height above the ground line.
+  function makeClouds() {
+    const r = mulberry32(31337);
+    const list = [];
+    for (let base = 220; base < 6000; base += 180) {
+      const alt = base + r() * 120;
+      const size = 0.8 + r() * 0.7;
+      const n = 3 + Math.floor(r() * 3);     // 3-5 round puffs per cloud
+      const puffs = [];
+      for (let j = 0; j < n; j++) {
+        const rr = (9 + r() * 6) * size;
+        puffs.push({
+          dx: (j - (n - 1) / 2) * 13 * size + (r() - 0.5) * 4 * size,
+          dy: -rr * 0.9,                     // puffs sit on the flat bottom line
+          rr: rr
+        });
+      }
+      list.push({
+        alt: alt,
+        x0: r() * WORLD_W,                   // starting x (it drifts from here)
+        vx: 8 + r() * 12,                    // drift speed in world units per second
+        alpha: 0.85 + r() * 0.1,
+        puffs: puffs,
+        half: ((n - 1) / 2) * 13 * size + 14 * size,  // half the cloud's width
+        thick: 4 * size                      // height of the flat bottom
+      });
+    }
+    return list;
+  }
+
+  // Birds: a few small "v" shapes that fly at low altitudes
+  function makeBirds() {
+    const r = mulberry32(2024);
+    const list = [];
+    for (let i = 0; i < 5; i++) {
+      list.push({
+        alt: 260 + r() * 800,
+        x0: r() * WORLD_W,
+        vx: 12 + r() * 8,
+        size: 4 + r() * 3,
+        phase: r() * TAU
+      });
+    }
+    return list;
+  }
+
+  const STARS = makeStars();
+  const SKYLINE = makeSkyline();
+  const TREES = makeTrees();
+  const CLOUDS = makeClouds();
+  const BIRDS = makeBirds();
+  const BUSH_XS = [72, 328];           // round bushes just outside the base
+  const LAMP_XS = [7, 393];            // streetlights at the far edges
+
+  // =========================================================
+  // 9. GAME ACTIONS
+  // =========================================================
+
+  // Make the starting tower: just the base block, centered
+  function resetStack() {
+    stack = [{
+      x: (WORLD_W - BASE_W) / 2,
+      w: BASE_W,
+      hue: hueFor(0),
+      flash: 0,
+      seed: newSeed()        // random look for this floor, kept for the whole game
+    }];
+  }
+
+  // Begin a new round
+  function startGame() {
+    ensureAudio();
+    resetStack();
+    falling = [];
+    popups = [];
+    ripples = [];
+    score = 0;
+    combo = 0;
+    camY = 0;
+    camTarget = 0;
+    shakeT = 0;
+    overDelay = 0;
+    movingDir = 1;
+    state = 'play';
+    showOverlay('none');
+    spawnMoving();
+  }
+
+  // Create a new sliding block that matches the top block's width
+  function spawnMoving() {
+    const top = stack[stack.length - 1];
+    movingW = top.w;
+    // Enter from the edge it was heading toward
+    movingX = movingDir > 0 ? 0 : WORLD_W - movingW;
+    // Speed rises 4% per placed block, capped
+    speed = Math.min(MAX_SPEED, START_SPEED * Math.pow(SPEED_GROWTH, score));
+    movingSeed = newSeed();   // each new sliding floor gets its own look
+    movingActive = true;
+  }
+
+  // Add a placed block on top of the tower
+  function addBlock(x, w, seed) {
+    stack.push({
+      x: x,
+      w: w,
+      hue: hueFor(stack.length),
+      flash: 0.18,          // white flash timer (seconds)
+      seed: seed
+    });
+  }
+
+  // Make a cut-off overhang that will fall with gravity.
+  // dir: -1 for an overhang on the left, +1 for one on the right (sets spin direction)
+  // seed: the sliding block's seed, so the cut piece keeps its look
+  function spawnPiece(x, y, w, dir, seed) {
+    falling.push({
+      x: x,
+      y: y,
+      w: w,
+      h: BLOCK_H,
+      vy: 0,                                  // vertical velocity
+      rot: 0,                                 // current rotation (radians)
+      vr: dir * (1.5 + Math.random() * 2),    // spin speed
+      hue: hueFor(stack.length),
+      seed: seed,
+      row: stack.length                       // the row it fell from (for window lighting)
+    });
+  }
+
+  // The player taps: decide perfect / cut / miss
+  // tap: world position of the tap, or null for keyboard placement
+  function placeBlock(tap) {
+    if (state !== 'play' || !movingActive) return;
+
+    const row = stack.length;           // index the new block will take
+    const y = blockY(row);              // on-screen row of the sliding block
+    const top = stack[row - 1];         // the block we land on
+
+    // Ring effect where the player tapped (or at the sliding block for the keyboard)
+    ripples.push(tap
+      ? { x: tap.x, y: tap.y, t: 0, life: 0.4 }
+      : { x: movingX + movingW / 2, y: y + BLOCK_H / 2, t: 0, life: 0.4 });
+
+    // Difference of left edges. Both blocks have the same width here.
+    const diff = movingX - top.x;
+
+    if (Math.abs(diff) < PERFECT_TOL) {
+      // ---- PERFECT: snap to the block below, nothing is cut ----
+      combo++;
+      let x = top.x;
+      let w = top.w;
+
+      // Every 3 perfects in a row, grow the block by 10 px (capped at base width)
+      if (combo % PERFECT_STREAK === 0 && w < BASE_W) {
+        const newW = Math.min(BASE_W, w + GROW_AMOUNT);
+        x = clamp(x - (newW - w) / 2, 0, WORLD_W - newW); // grow from the center
+        w = newW;
+      }
+
+      addBlock(x, w, movingSeed);
+      popups.push({
+        text: combo > 1 ? 'Perfect! x' + combo : 'Perfect!',
+        x: x + w / 2,
+        y: y - 10,
+        t: 0,
+        life: 0.8
+      });
+      // Pitch rises with the combo
+      beep(523.25 * Math.pow(2, Math.min(combo, 12) / 12), 'sine', 0.15, 0.15);
+    } else {
+      // ---- NORMAL: cut away the part that hangs over ----
+      const movingRight = movingX + movingW;
+      const topRight = top.x + top.w;
+
+      // Overlap = min(right edges) - max(left edges)
+      const left = Math.max(movingX, top.x);
+      const right = Math.min(movingRight, topRight);
+      const overlap = right - left;
+
+      if (overlap <= 0) {
+        gameOver(y);   // no contact at all: game over
+        return;
+      }
+
+      combo = 0;
+
+      // Overhangs become falling pieces
+      if (movingX < top.x) {
+        spawnPiece(movingX, y, top.x - movingX, -1, movingSeed);
+      }
+      if (movingRight > topRight) {
+        spawnPiece(topRight, y, movingRight - topRight, 1, movingSeed);
+      }
+
+      // The placed block is only the overlapping part
+      addBlock(left, overlap, movingSeed);
+      shake(5);
+      beep(330, 'square', 0.08, 0.06);
+    }
+
+    score = stack.length - 1;   // score = blocks the player placed (base not counted)
+    spawnMoving();              // next block starts sliding
+  }
+
+  // Missed completely: the whole sliding block falls, then the game-over panel shows
+  function gameOver(y) {
+    state = 'over';
+    movingActive = false;
+
+    falling.push({
+      x: movingX,
+      y: y,
+      w: movingW,
+      h: BLOCK_H,
+      vy: 0,
+      rot: 0,
+      vr: (Math.random() < 0.5 ? -1 : 1) * 2,
+      hue: hueFor(stack.length),
+      seed: movingSeed,
+      row: stack.length
+    });
+
+    shake(8);
+    beep(160, 'square', 0.35, 0.08);
+
+    if (score > best) {
+      best = score;
+      saveBest();
+    }
+    overScoreEl.textContent = score;
+    overBestEl.textContent = best;
+
+    // Wait a moment before showing the panel so a stray tap can't restart the game
+    overDelay = 0.6;
+  }
+
+  // =========================================================
+  // 10. UPDATE (game logic, runs every frame with dt in seconds)
+  // =========================================================
+  function update(dt) {
+    // Animation clock for twinkling stars, drifting clouds and the blinking light
+    time += dt;
+
+    // Slide the moving block back and forth between the world edges
+    if (state === 'play' && movingActive) {
+      // Movement = direction * speed * dt. Multiplying by dt keeps speed
+      // the same on fast and slow screens.
+      movingX += movingDir * speed * dt;
+      const maxX = WORLD_W - movingW;
+      if (movingX < 0) {
+        movingX = 0;
+        movingDir = 1;      // bounce off the left edge
+      } else if (movingX > maxX) {
+        movingX = maxX;
+        movingDir = -1;     // bounce off the right edge
+      }
+
+      // Camera wants the moving block to sit 30% from the top of the screen.
+      // Never scroll below the start position (min with 0).
+      camTarget = Math.min(0, blockY(stack.length) - FOCUS_Y * worldH);
+    }
+
+    // Game over pause before the panel appears
+    if (state === 'over' && overDelay > 0) {
+      overDelay -= dt;
+      if (overDelay <= 0) {
+        showOverlay('over');
+      }
+    }
+
+    // Falling pieces: gravity makes velocity grow, velocity moves the piece
+    for (const p of falling) {
+      p.vy += GRAVITY * dt;
+      p.y += p.vy * dt;
+      p.rot += p.vr * dt;
+    }
+    // Remove pieces that have dropped below the bottom of the screen
+    falling = falling.filter(p => p.y - camY < worldH + 100);
+
+    // Effects timers
+    for (const p of popups) p.t += dt;
+    popups = popups.filter(p => p.t < p.life);
+
+    for (const r of ripples) r.t += dt;
+    ripples = ripples.filter(r => r.t < r.life);
+
+    for (const b of stack) {
+      if (b.flash > 0) b.flash = Math.max(0, b.flash - dt);
+    }
+
+    if (shakeT > 0) shakeT = Math.max(0, shakeT - dt);
+
+    // Smooth camera: move a fraction of the remaining distance each frame.
+    // Using exp() keeps the motion the same on any frame rate.
+    camY += (camTarget - camY) * (1 - Math.exp(-6 * dt));
+  }
+
+  // =========================================================
+  // 11. DRAW (only draws; never changes game state)
+  // =========================================================
+
+  // ---- Sky: a full-screen gradient in SCREEN space (it never scrolls) ----
+  function drawSky(cw, ch, alt) {
+    const c = skyAt(alt);
+    const g = ctx.createLinearGradient(0, 0, 0, ch);
+    g.addColorStop(0, c.top);
+    g.addColorStop(1, c.bottom);
+    ctx.fillStyle = g;
+    ctx.fillRect(-10, -10, cw + 20, ch + 20);   // a little extra so no edge shows
+  }
+
+  // ---- Stars: fade in above altitude 2500, each one twinkles on its own ----
+  function drawStars(cw, ch, alt) {
+    const alpha = clamp((alt - 2500) / 800, 0, 1);
+    if (alpha <= 0) return;
+    for (const s of STARS) {
+      let a = alpha * 0.9;
+      // Twinkle = a sine wave on the brightness. Skipped for reduced motion.
+      if (!reduceMotion) a *= 0.6 + 0.4 * Math.sin(time * s.speed + s.phase);
+      ctx.fillStyle = `rgba(255, 255, 255, ${a})`;
+      ctx.beginPath();
+      ctx.arc(s.x * cw, s.y * ch, s.size, 0, TAU);
+      ctx.fill();
+    }
+  }
+
+  // ---- Sun (day) and moon (night), both in the sky ----
+  function drawSunAndMoon(cw, ch, alt) {
+    // Sun sinks and fades as the tower goes from 0 to 3000
+    const sunFade = clamp(1 - alt / 3000, 0, 1);
+    if (sunFade > 0.01) {
+      const sx = cw * 0.8;
+      const sy = ch * (0.14 + 0.36 * (1 - sunFade));
+      ctx.globalAlpha = sunFade;
+      // Soft glow: a radial gradient fades from warm yellow to transparent.
+      // A gradient is much cheaper than shadowBlur on a phone.
+      const glow = ctx.createRadialGradient(sx, sy, 0, sx, sy, 90);
+      glow.addColorStop(0, 'rgba(255, 244, 190, 0.85)');
+      glow.addColorStop(1, 'rgba(255, 244, 190, 0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(sx, sy, 90, 0, TAU);
+      ctx.fill();
+      ctx.fillStyle = '#ffe27a';
+      ctx.beginPath();
+      ctx.arc(sx, sy, 24, 0, TAU);
+      ctx.fill();
+    }
+
+    // Moon fades in between 3000 and 4000
+    const moonFade = clamp((alt - 3000) / 1000, 0, 1);
+    if (moonFade > 0.01) {
+      const mx = cw * 0.78;
+      const my = ch * 0.2;
+      ctx.globalAlpha = moonFade;
+      ctx.fillStyle = '#f4f1de';
+      ctx.beginPath();
+      ctx.arc(mx, my, 20, 0, TAU);
+      ctx.fill();
+      // A darker circle, offset, cuts a crescent out of the pale one.
+      // It uses the sky colour so it looks like empty sky.
+      ctx.fillStyle = skyAt(alt).top;
+      ctx.beginPath();
+      ctx.arc(mx + 7, my - 5, 18, 0, TAU);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // ---- Clouds: parallax layer (moves at 0.6 of the camera speed) ----
+  // Parallax explained: the camera moves up, but far-away things should
+  // appear to move less. Drawing the layer shifted by (1 - factor) * camY
+  // makes it scroll at `factor` times the camera speed.
+  function drawClouds(alt, gy) {
+    const tt = reduceMotion ? 0 : time;          // no drifting for reduced motion
+    const night = clamp((alt - 4000) / 1000, 0, 1);
+    const tint = lerpColor('#ffffff', '#4a5578', night);   // grey-blue at night
+
+    // Range of world y that is on screen for this layer (plus a margin)
+    const visTop = CLOUD_PARALLAX * camY - 120;
+    const visBottom = CLOUD_PARALLAX * camY + worldH + 120;
+
+    ctx.save();
+    ctx.translate(0, (1 - CLOUD_PARALLAX) * camY);
+    ctx.fillStyle = tint;
+    for (const c of CLOUDS) {
+      const cy = gy - c.alt;
+      if (cy < visTop || cy > visBottom) continue;   // off screen: skip
+      const cx = wrapRange(c.x0 + c.vx * tt, -120, WORLD_W + 120);
+      ctx.globalAlpha = c.alpha;
+      for (const p of c.puffs) {
+        ctx.beginPath();
+        ctx.arc(cx + p.dx, cy + p.dy, p.rr, 0, TAU);
+        ctx.fill();
+      }
+      // flat bottom makes the cloud look like a cloud, not a ball
+      ctx.fillRect(cx - c.half, cy - c.thick, c.half * 2, c.thick);
+    }
+    ctx.globalAlpha = 1;
+    ctx.restore();
+  }
+
+  // ---- Birds: small "v" strokes, only at low altitude ----
+  function drawBirds(alt, gy) {
+    const fade = clamp((1400 - alt) / 200, 0, 1);   // visible below ~1200, fades out after
+    if (fade <= 0) return;
+    const tt = reduceMotion ? 0 : time;
+
+    ctx.save();
+    ctx.translate(0, (1 - CLOUD_PARALLAX) * camY);
+    ctx.globalAlpha = fade * 0.75;
+    ctx.strokeStyle = '#2b3550';
+    ctx.lineWidth = 1.6;
+    ctx.lineCap = 'round';
+    for (const b of BIRDS) {
+      const x = wrapRange(b.x0 + b.vx * tt, -20, WORLD_W + 20);
+      const y = gy - b.alt;
+      // Wings flap: the tips rise and fall with a sine wave
+      const flap = reduceMotion ? 0 : Math.sin(time * 8 + b.phase) * b.size * 0.4;
+      const tip = b.size * 0.5 + flap;
+      ctx.beginPath();
+      ctx.moveTo(x - b.size, y - tip);
+      ctx.quadraticCurveTo(x, y + 1, x + b.size, y - tip);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+    ctx.restore();
+  }
+
+  // ---- Distant skyline: parallax layer (moves at 0.5 of the camera speed) ----
+  function drawSkyline(alt, gy) {
+    const night = nightness(alt);
+    ctx.save();
+    ctx.translate(0, (1 - SKYLINE_PARALLAX) * camY);
+    // Flat bluish grey that darkens into the night sky
+    ctx.fillStyle = lerpColor('#9db3cc', '#262d4f', night);
+    for (const b of SKYLINE) {
+      ctx.fillRect(b.x, gy - b.h, b.w, b.h);
+    }
+    // Tiny lit windows, brighter at night
+    ctx.fillStyle = `rgba(255, 220, 140, ${0.35 + night * 0.5})`;
+    for (const b of SKYLINE) {
+      for (const l of b.lights) {
+        ctx.fillRect(b.x + l.dx, gy - b.h + l.dy, 2, 2.5);
+      }
+    }
+    ctx.restore();
+  }
+
+  // ---- Ground: grass, road with a lane line, then soil far below ----
+  function drawGround(gy) {
+    // Grass strip with a darker top line
+    ctx.fillStyle = '#5fbf5a';
+    ctx.fillRect(-50, gy, WORLD_W + 100, 14);
+    ctx.fillStyle = '#3f9e4d';
+    ctx.fillRect(-50, gy, WORLD_W + 100, 2);
+
+    // Grey road
+    ctx.fillStyle = '#4a4d57';
+    ctx.fillRect(-50, gy + 14, WORLD_W + 100, 30);
+
+    // Dashed white lane line down the middle of the road
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([10, 8]);
+    ctx.beginPath();
+    ctx.moveTo(-50, gy + 29);
+    ctx.lineTo(WORLD_W + 50, gy + 29);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Dark soil, deep enough that the camera never shows a gap
+    ctx.fillStyle = '#3b2a1f';
+    ctx.fillRect(-50, gy + 44, WORLD_W + 100, 1000);
+  }
+
+  // ---- Trees: brown trunk with overlapping green crowns ----
+  function drawTrees(gy) {
+    for (const t of TREES) {
+      ctx.fillStyle = '#7a5230';
+      ctx.fillRect(t.x - 2.5, gy - t.trunkH, 5, t.trunkH);
+      for (const p of t.puffs) {
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(t.x + p.dx, gy + p.dy, p.rr, 0, TAU);
+        ctx.fill();
+      }
+    }
+  }
+
+  // ---- Round bushes next to the trees ----
+  function drawBushes(gy) {
+    ctx.fillStyle = '#3f9e4d';
+    for (const x of BUSH_XS) {
+      ctx.beginPath();
+      ctx.arc(x - 2.5, gy - 4, 5.5, 0, TAU);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(x + 2.5, gy - 3.5, 5, 0, TAU);
+      ctx.fill();
+    }
+  }
+
+  // ---- Streetlights: a grey pole with a small yellow lamp (glows at night) ----
+  function drawLamps(gy, night) {
+    for (const x of LAMP_XS) {
+      ctx.fillStyle = '#5b6070';
+      ctx.fillRect(x - 1, gy - 44, 2, 44);     // pole
+      ctx.fillRect(x - 1, gy - 46, 6, 2);      // arm
+      if (night > 0) {
+        ctx.fillStyle = `rgba(255, 226, 122, ${0.3 * night})`;
+        ctx.beginPath();
+        ctx.arc(x + 2, gy - 46, 7, 0, TAU);
+        ctx.fill();
+      }
+      ctx.fillStyle = '#ffe27a';
+      ctx.beginPath();
+      ctx.arc(x + 2, gy - 46, 2.5, 0, TAU);
+      ctx.fill();
+    }
+  }
+
+  // Window slots: returns the grid slot numbers of windows that fit inside
+  // a floor [x, x + w]. The slot number k means the window's left edge is
+  // at k * WIN_PITCH in WORLD units. Because the grid is global, a window
+  // stays where it was when a block below it is cut.
+  function windowSlots(x, w) {
+    const first = Math.ceil((x + WIN_MARGIN) / WIN_PITCH);
+    const last = Math.floor((x + w - WIN_MARGIN - WIN_W) / WIN_PITCH);
+    const out = [];
+    for (let k = first; k <= last; k++) out.push(k);
+    return out;   // empty when the floor is too narrow
+  }
+
+  // Draw the windows (and the lobby door on the base) of one floor
+  function drawFacade(x, y, w, h, hue, row) {
+    let slots = windowSlots(x, w);
+
+    if (row === 0) {
+      // Lobby: keep windows away from the centre door, then use 2 on each side
+      const cx = x + w / 2;
+      const left = slots.filter(k => k * WIN_PITCH + WIN_W <= cx - 18).slice(-2);
+      const right = slots.filter(k => k * WIN_PITCH >= cx + 18).slice(0, 2);
+      slots = left.concat(right);
+      drawDoor(cx, y, h, hue);
+    }
+
+    const wy = y + (h - WIN_H) / 2;     // vertically centred on the floor
+    for (const k of slots) {
+      const wx = k * WIN_PITCH;
+      // About 25% of windows are lit. hash() uses the global slot and the
+      // row, so the same window stays lit or dark after cuts and rebuilds.
+      const lit = hash(k, row) < 0.25;
+      ctx.fillStyle = lit ? '#ffd56b' : '#bfe3f5';
+      ctx.fillRect(wx, wy, WIN_W, WIN_H);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.fillRect(wx + 1, wy + 1, 2, 4);    // tiny white glint
+    }
+  }
+
+  // The lobby door: dark rectangle, a small handle and a coloured awning
+  function drawDoor(cx, y, h, hue) {
+    ctx.fillStyle = `hsl(${hue}, 35%, 28%)`;
+    ctx.fillRect(cx - 11, y + h - 17, 22, 17);       // door standing on the floor
+    ctx.fillStyle = '#ffd56b';
+    ctx.beginPath();
+    ctx.arc(cx + 6, y + h - 8, 1.4, 0, TAU);         // handle
+    ctx.fill();
+    ctx.fillStyle = '#e4572e';
+    ctx.fillRect(cx - 16, y + 8, 32, 3);             // awning above the door
+  }
+
+  // Draw one floor. The facade colour is muted; a small seeded jitter gives
+  // each floor its own slight tint without flickering between frames.
+  // rot is used by falling pieces (rotate around the centre); 0 otherwise.
+  function drawBlock(x, y, w, h, hue, flash, seed, row, rot) {
+    ctx.save();
+    if (rot) {
+      const cx = x + w / 2;
+      const cy = y + h / 2;
+      ctx.translate(cx, cy);
+      ctx.rotate(rot);
+      ctx.translate(-cx, -cy);
+    }
+
+    // Seeded variation: hash() gives a fixed number in [0, 1) for this seed
+    const hh = hue + (hash(seed, 3) - 0.5) * 6;
+    const light = 62 + (hash(seed, 7) - 0.5) * 6;
+
+    // Muted facade
+    ctx.fillStyle = `hsl(${hh}, 35%, ${light}%)`;
+    ctx.fillRect(x, y, w, h);
+
+    // Darker 3-unit ledge along the top
+    ctx.fillStyle = `hsl(${hh}, 30%, 42%)`;
+    ctx.fillRect(x, y, w, 3);
+
+    drawFacade(x, y, w, h, hh, row);
+
+    // Thin darker outline
+    ctx.strokeStyle = `hsl(${hh}, 30%, 36%)`;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+
+    // White flash after a placement (same as before)
+    if (flash > 0) {
+      ctx.fillStyle = `rgba(255, 255, 255, ${0.75 * flash / 0.18})`;
+      ctx.fillRect(x, y, w, h);
+    }
+    ctx.restore();
+  }
+
+  // Roof on game over: a darker slab on the top block, plus an antenna
+  // with a red light that blinks (steady when reduced motion is on)
+  function drawRoof(b, y) {
+    const cx = b.x + b.w / 2;
+    ctx.fillStyle = `hsl(${b.hue}, 30%, 26%)`;
+    ctx.fillRect(b.x - 2, y - 6, b.w + 4, 6);        // slab
+
+    ctx.strokeStyle = '#2c2f3a';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(cx, y - 6);
+    ctx.lineTo(cx, y - 28);                          // antenna
+    ctx.stroke();
+
+    const on = reduceMotion || Math.sin(time * 6) > 0;
+    ctx.fillStyle = on ? '#ff4040' : '#5a1e1e';
+    ctx.beginPath();
+    ctx.arc(cx, y - 29, 2.5, 0, TAU);
+    ctx.fill();
+  }
+
+  function draw() {
+    const k = dpr * scale;          // world unit -> device pixel
+    const cw = WORLD_W * scale;     // canvas width in CSS pixels
+    const ch = worldH * scale;      // canvas height in CSS pixels
+    const alt = altitude();         // how high the camera has climbed
+    const gy = groundY();           // world y of the top of the grass strip
+
+    // ---- 1. SCREEN SPACE (ignores the camera): sky, stars, sun, moon ----
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);   // from here units are CSS pixels
+    drawSky(cw, ch, alt);
+    drawStars(cw, ch, alt);
+    drawSunAndMoon(cw, ch, alt);
+
+    // Shake offset (in world units), fades out over the shake time
+    let sx = 0;
+    let sy = 0;
+    if (shakeT > 0) {
+      const amt = shakeMag * (shakeT / 0.25);
+      sx = (Math.random() * 2 - 1) * amt;
+      sy = (Math.random() * 2 - 1) * amt;
+    }
+
+    // ---- 2. WORLD SPACE: world (x, y) -> device ((x + sx) * k, (y + sy - camY) * k)
+    // Subtracting camY is what makes the camera scroll.
+    ctx.setTransform(k, 0, 0, k, sx * k, (sy - camY) * k);
+
+    drawClouds(alt, gy);            // parallax 0.6
+    drawBirds(alt, gy);             // parallax 0.6
+    drawSkyline(alt, gy);           // parallax 0.5
+    drawGround(gy);                 // moves with the camera (factor 1)
+    drawTrees(gy);
+    drawBushes(gy);
+    drawLamps(gy, nightness(alt));
+
+    // ---- Placed blocks ----
+    for (let i = 0; i < stack.length; i++) {
+      const b = stack[i];
+      drawBlock(b.x, blockY(i), b.w, BLOCK_H, b.hue, b.flash, b.seed, i, 0);
+    }
+
+    // ---- Falling pieces (rotate around their centre) ----
+    for (const p of falling) {
+      drawBlock(p.x, p.y, p.w, p.h, p.hue, 0, p.seed, p.row, p.rot);
+    }
+
+    // ---- Sliding block ----
+    if (movingActive) {
+      drawBlock(movingX, blockY(stack.length), movingW, BLOCK_H,
+        hueFor(stack.length), 0, movingSeed, stack.length, 0);
+    }
+
+    // ---- Roof on the highest block once the game is over ----
+    if (state === 'over' && stack.length > 0) {
+      drawRoof(stack[stack.length - 1], blockY(stack.length - 1));
+    }
+
+    // ---- Tap rings ----
+    for (const r of ripples) {
+      const f = r.t / r.life;
+      ctx.strokeStyle = `rgba(255, 255, 255, ${1 - f})`;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(r.x, r.y, 6 + 30 * f, 0, TAU);
+      ctx.stroke();
+    }
+
+    // ---- "Perfect!" popups: fade out while drifting up ----
+    ctx.font = 'bold 24px Fredoka, system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffffff';
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.3)';
+    ctx.shadowBlur = 6;
+    ctx.shadowOffsetY = 1;
+    for (const p of popups) {
+      const f = p.t / p.life;
+      ctx.globalAlpha = 1 - f;
+      ctx.fillText(p.text, p.x, p.y - 40 * f);
+    }
+    ctx.globalAlpha = 1;
+    ctx.shadowColor = 'transparent';
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetY = 0;
+
+    // ---- Score HUD: drawn in CSS pixel space, big at top center ----
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (state === 'play') {
+      const cx = WORLD_W * scale / 2;
+      ctx.font = 'bold 64px Fredoka, system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
+      // Soft dark shadow so the white number reads on the bright day sky
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.35)';
+      ctx.shadowBlur = 8;
+      ctx.shadowOffsetY = 2;
+      ctx.fillText(String(score), cx, 20);
+      ctx.shadowColor = 'transparent';
+      ctx.shadowBlur = 0;
+      ctx.shadowOffsetY = 0;
+      ctx.textBaseline = 'alphabetic';
+    }
+  }
+
+  // =========================================================
+  // 12. INPUT
+  // =========================================================
+
+  // Tap anywhere on the game area. Overlay buttons are inside this area too,
+  // but they only act on 'click', which comes after the tap that opened them,
+  // so that same tap never drops a block.
+  gameEl.addEventListener('pointerdown', (e) => {
+    ensureAudio();                  // first tap unlocks audio
+    if (state !== 'play') return;   // menu and game over are handled by the buttons
+    if (e.button !== 0) return;     // ignore right-click (touch reports button 0)
+    e.preventDefault();
+    placeBlock(toWorld(e));
+  });
+
+  // Desktop: Space places a block (only while playing)
+  window.addEventListener('keydown', (e) => {
+    if (e.code !== 'Space') return;
+    if (e.repeat) {
+      e.preventDefault();
+      return;
+    }
+    if (state !== 'play') return;
+    e.preventDefault();
+    ensureAudio();
+    placeBlock(null);
+  });
+
+  menuBtn.addEventListener('click', startGame);
+  overBtn.addEventListener('click', startGame);
+
+  // =========================================================
+  // 13. RESIZE: keep the canvas matched to its container
+  // =========================================================
+  if (typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(resize).observe(gameEl);
+  } else {
+    window.addEventListener('resize', resize);
+  }
+
+  // =========================================================
+  // 14. START UP AND GAME LOOP
+  // =========================================================
+  best = loadBest();
+  menuBestEl.textContent = best;
+  resize();
+  resetStack();          // show the base block behind the menu
+  showOverlay('menu');
+
+  // requestAnimationFrame calls frame() about 60 times per second.
+  // Each call: measure time since the last call (dt), update the game, draw it.
+  let last = performance.now();
+
+  function frame(now) {
+    let dt = (now - last) / 1000;   // milliseconds to seconds
+    last = now;
+    if (!(dt > 0)) dt = 0;          // guards against the first frame or a bad value
+    if (dt > MAX_DT) dt = MAX_DT;   // cap so a stalled tab doesn't teleport blocks
+
+    update(dt);
+    draw();
+    requestAnimationFrame(frame);
+  }
+
+  requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>
