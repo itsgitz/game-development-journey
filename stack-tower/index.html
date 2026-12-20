@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Stack tower</title>
 <meta name="claude:search" content="A one-tap Stack tower game for phones: you build a skyscraper floor by floor, tapping to drop each sliding floor onto the tower, with overhangs cut off so it narrows. Floors have windows, the street has trees and a distant city skyline, and the sky moves from day through sunset to a starry night as the tower rises past the clouds. Similar to the mobile game Stack or Tower Bloxx, built with plain HTML5 Canvas.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -18,6 +18,7 @@
     margin: 0;
     min-height: 100vh;
     min-height: 100dvh;
+    overscroll-behavior: none;
     background: #05060a;
     display: flex;
     justify-content: center;
@@ -34,7 +35,6 @@
     height: 100dvh;
     overflow: hidden;
     background: #0b0d16;
-    touch-action: none;
     user-select: none;
     -webkit-user-select: none;
     -webkit-touch-callout: none;
@@ -47,6 +47,7 @@
     width: 100%;
     height: 100%;
     display: block;
+    touch-action: none;
   }
 
   /* Menu and game-over panels sit on top of the canvas */
@@ -57,8 +58,12 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
+    justify-content: safe center;
+    overflow-y: auto;
+    touch-action: pan-y;
+    -webkit-overflow-scrolling: touch;
     gap: 14px;
-    padding: 24px;
+    padding: calc(24px + env(safe-area-inset-top)) calc(24px + env(safe-area-inset-right)) calc(24px + env(safe-area-inset-bottom)) calc(24px + env(safe-area-inset-left));
     text-align: center;
     background: rgba(5, 6, 12, 0.55);
   }
@@ -70,8 +75,53 @@
 
   .stats { margin: 0; font-size: 20px; opacity: 0.85; }
 
+  /* Hidden probe: its padding-top equals the top safe-area inset (read in JS) */
+  .safe-probe {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 0;
+    height: 0;
+    padding-top: env(safe-area-inset-top);
+    visibility: hidden;
+  }
+
+  /* Level select grid: 2 columns x 5 rows */
+  .level-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    width: 100%;
+    max-width: 360px;
+  }
+
+  .tile {
+    min-height: 48px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    border: 0;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.14);
+    color: #fff;
+    font: inherit;
+    cursor: pointer;
+  }
+
+  .tile span { font-size: 22px; font-weight: 700; }
+  .tile small { font-size: 13px; opacity: 0.9; }
+  .tile[data-state="open"] { background: #ffd166; color: #1d1b16; }
+  .tile[data-state="cleared"] { background: #7bd389; color: #10261a; }
+  .tile:disabled { opacity: 0.4; cursor: default; }
+
+  .tile:focus-visible {
+    outline: 3px solid #fff;
+    outline-offset: 3px;
+  }
+
   button.big {
-    min-height: 44px;
+    min-height: 48px;
     min-width: 200px;
     padding: 12px 28px;
     border: 0;
@@ -88,22 +138,59 @@
     outline: 3px solid #fff;
     outline-offset: 3px;
   }
+
+  /* Short landscape phones: tighter gaps so Level select and Back fit */
+  @media (max-height: 480px) {
+    .overlay { gap: 6px; }
+    .overlay h2 { font-size: 24px; }
+    .level-grid { gap: 6px; }
+    .tile { min-height: 48px; }
+    button.big { min-height: 48px; padding: 8px 28px; }
+  }
 </style>
 </head>
 <body>
 <div id="game">
   <canvas id="canvas"></canvas>
 
+  <div id="safeProbe" class="safe-probe"></div>
+
   <div id="menu" class="overlay">
     <h1>Stack tower</h1>
     <p class="stats">Best <span id="menuBest">0</span></p>
-    <button id="menuBtn" class="big" type="button">Tap to start</button>
+    <button id="menuLevelsBtn" class="big" type="button">Levels</button>
+    <button id="menuEndlessBtn" class="big" type="button">Endless</button>
+  </div>
+
+  <div id="levels" class="overlay hidden">
+    <h2>Levels</h2>
+    <div id="levelGrid" class="level-grid"></div>
+    <button id="levelsBackBtn" class="big" type="button">Back to menu</button>
   </div>
 
   <div id="over" class="overlay hidden">
     <h2>Game over</h2>
     <p class="stats">Score <span id="overScore">0</span> &middot; Best <span id="overBest">0</span></p>
     <button id="overBtn" class="big" type="button">Play again</button>
+  </div>
+
+  <div id="clear" class="overlay hidden">
+    <h2 id="clearTitle">Level cleared</h2>
+    <button id="clearNextBtn" class="big" type="button">Next</button>
+    <button id="clearEndlessBtn" class="big" type="button" hidden>Endless</button>
+    <button id="clearLevelsBtn" class="big" type="button">Levels</button>
+  </div>
+
+  <div id="lfail" class="overlay hidden">
+    <h2>Level failed</h2>
+    <p class="stats" id="lfailStats"></p>
+    <button id="retryBtn" class="big" type="button">Retry</button>
+    <button id="lfailLevelsBtn" class="big" type="button">Levels</button>
+  </div>
+
+  <div id="pause" class="overlay hidden">
+    <h2>Paused</h2>
+    <button id="resumeBtn" class="big" type="button">Resume</button>
   </div>
 </div>
 
@@ -128,6 +215,24 @@
   const FOCUS_Y = 0.3;              // camera keeps the moving block 30% from the top of the screen
   const MAX_DT = 0.05;              // cap on frame time in seconds (stops huge jumps after tab switches)
   const BEST_KEY = 'stackTowerBest';
+  const LEVEL_KEY = 'stackTowerLevel';
+
+  // Level table: one row per Level (draft values from docs/specs/stack-tower-leveling.md)
+  const LEVELS = [
+    { goal: 10, startSpeed: 200, speedGrowth: 1.020, startWidth: 240, perfectTol: 6 },
+    { goal: 12, startSpeed: 220, speedGrowth: 1.025, startWidth: 230, perfectTol: 6 },
+    { goal: 14, startSpeed: 240, speedGrowth: 1.030, startWidth: 220, perfectTol: 5 },
+    { goal: 16, startSpeed: 260, speedGrowth: 1.030, startWidth: 210, perfectTol: 5 },
+    { goal: 18, startSpeed: 280, speedGrowth: 1.035, startWidth: 200, perfectTol: 5 },
+    { goal: 20, startSpeed: 300, speedGrowth: 1.035, startWidth: 190, perfectTol: 4 },
+    { goal: 24, startSpeed: 320, speedGrowth: 1.040, startWidth: 180, perfectTol: 4 },
+    { goal: 28, startSpeed: 340, speedGrowth: 1.040, startWidth: 170, perfectTol: 4 },
+    { goal: 34, startSpeed: 360, speedGrowth: 1.045, startWidth: 160, perfectTol: 3 },
+    { goal: 40, startSpeed: 380, speedGrowth: 1.045, startWidth: 150, perfectTol: 3 }
+  ];
+
+  // Endless uses the constants above, unchanged (no goal)
+  const ENDLESS = { goal: 0, startSpeed: START_SPEED, speedGrowth: SPEED_GROWTH, startWidth: BASE_W, perfectTol: PERFECT_TOL };
   const reduceMotion = window.matchMedia
     ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
     : false;
@@ -156,18 +261,31 @@
   const gameEl = document.getElementById('game');
   const canvas = document.getElementById('canvas');
   const ctx = canvas.getContext('2d');
+  const safeProbeEl = document.getElementById('safeProbe');
   const menuEl = document.getElementById('menu');
+  const levelsEl = document.getElementById('levels');
+  const levelGridEl = document.getElementById('levelGrid');
   const overEl = document.getElementById('over');
+  const clearEl = document.getElementById('clear');
+  const clearTitleEl = document.getElementById('clearTitle');
+  const clearNextBtn = document.getElementById('clearNextBtn');
+  const clearEndlessBtn = document.getElementById('clearEndlessBtn');
+  const lfailEl = document.getElementById('lfail');
+  const lfailStatsEl = document.getElementById('lfailStats');
+  const pauseEl = document.getElementById('pause');
   const menuBestEl = document.getElementById('menuBest');
   const overScoreEl = document.getElementById('overScore');
   const overBestEl = document.getElementById('overBest');
-  const menuBtn = document.getElementById('menuBtn');
-  const overBtn = document.getElementById('overBtn');
 
   // =========================================================
   // 3. GAME STATE
   // =========================================================
-  let state = 'menu';       // 'menu' | 'play' | 'over'
+  // 'menu' | 'play' | 'paused' | 'over' (game over) | 'cleared' (Level cleared)
+  let state = 'menu';
+  let cfg = ENDLESS;        // parameters of the current mode (Endless or a Level row)
+  let levelNo = 0;          // current Level number (1-10), or 0 for Endless
+  let levelProgress = 0;    // highest Level cleared (0-10), saved in localStorage
+  let safeTop = 0;          // top safe-area inset in CSS px (notch), used by the HUD
   let dpr = 1;              // device pixel ratio (for sharp drawing on retina screens)
   let scale = 1;            // CSS pixels per world unit
   let worldH = 800;         // how many world units fit vertically (depends on aspect ratio)
@@ -234,10 +352,14 @@
     shakeT = 0.25;
   }
 
-  // Show one overlay: 'menu', 'over', or 'none' (both hidden)
+  // Show one overlay: 'menu', 'levels', 'over', 'clear', 'lfail', 'pause', or 'none' (all hidden)
   function showOverlay(which) {
     menuEl.classList.toggle('hidden', which !== 'menu');
+    levelsEl.classList.toggle('hidden', which !== 'levels');
     overEl.classList.toggle('hidden', which !== 'over');
+    clearEl.classList.toggle('hidden', which !== 'clear');
+    lfailEl.classList.toggle('hidden', which !== 'lfail');
+    pauseEl.classList.toggle('hidden', which !== 'pause');
   }
 
   // Convert a pointer event's client coordinates into world coordinates.
@@ -341,7 +463,7 @@
         if (!AC) return;
         audioCtx = new AC();
       }
-      if (audioCtx.state === 'suspended') {
+      if (audioCtx.state !== 'running') {
         audioCtx.resume().catch(() => {});
       }
     } catch (e) {
@@ -388,6 +510,30 @@
     }
   }
 
+  // Raw stored value -> Level progress. Only an integer 0..10 counts; anything else is 0.
+  function parseLevelProgress(raw) {
+    return /^(?:[0-9]|10)$/.test(raw) ? Number(raw) : 0;
+  }
+
+  function loadLevelProgress() {
+    try {
+      return parseLevelProgress(localStorage.getItem(LEVEL_KEY));
+    } catch (e) {
+      return 0; // private mode or storage disabled
+    }
+  }
+
+  // Keep the highest cleared Level; a lower value never overwrites a higher one
+  function saveLevelProgress(n) {
+    if (n <= levelProgress) return;
+    levelProgress = n;
+    try {
+      localStorage.setItem(LEVEL_KEY, String(n));
+    } catch (e) {
+      // ignore: progress stays for this page visit only
+    }
+  }
+
   // =========================================================
   // 7. SETUP: canvas size and aspect ratio
   // =========================================================
@@ -405,6 +551,7 @@
 
     scale = cssW / WORLD_W;     // CSS px per world unit
     worldH = cssH / scale;      // world units visible vertically
+    safeTop = safeProbeEl.offsetHeight;   // notch height in CSS px
   }
 
   // =========================================================
@@ -530,18 +677,26 @@
   // 9. GAME ACTIONS
   // =========================================================
 
-  // Make the starting tower: just the base block, centered
+  // Make the starting tower: just the base block, centered (width = cfg.startWidth)
   function resetStack() {
     stack = [{
-      x: (WORLD_W - BASE_W) / 2,
-      w: BASE_W,
+      x: (WORLD_W - cfg.startWidth) / 2,
+      w: cfg.startWidth,
       hue: hueFor(0),
       flash: 0,
       seed: newSeed()        // random look for this floor, kept for the whole game
     }];
   }
 
-  // Begin a new round
+  // Clear a leftover Run so a menu never shows a stale tower behind it
+  function resetScene() {
+    cfg = ENDLESS;
+    resetStack();
+    falling = [];
+    camY = camTarget = 0;
+  }
+
+  // Begin a new round in the current mode (cfg / levelNo already set)
   function startGame() {
     ensureAudio();
     resetStack();
@@ -560,14 +715,50 @@
     spawnMoving();
   }
 
+  function startEndless() {
+    levelNo = 0;
+    cfg = ENDLESS;
+    startGame();
+  }
+
+  function startLevel(n) {
+    levelNo = n;
+    cfg = LEVELS[n - 1];
+    startGame();
+  }
+
+  // Fill the Level select grid: cleared, open (next to play) or locked
+  function renderLevels() {
+    levelGridEl.innerHTML = '';
+    const labels = { cleared: 'Cleared', open: 'Open', locked: 'Locked' };
+    for (let n = 1; n <= LEVELS.length; n++) {
+      const st = n <= levelProgress ? 'cleared' : (n === levelProgress + 1 ? 'open' : 'locked');
+      const tile = document.createElement('button');
+      tile.type = 'button';
+      tile.className = 'tile';
+      tile.dataset.state = st;
+      tile.innerHTML = '<span>' + n + '</span><small>' + labels[st] + '</small>';
+      tile.disabled = st === 'locked';
+      tile.addEventListener('click', () => startLevel(n));
+      levelGridEl.appendChild(tile);
+    }
+  }
+
+  function openLevels() {
+    resetScene();
+    state = 'menu';
+    renderLevels();
+    showOverlay('levels');
+  }
+
   // Create a new sliding block that matches the top block's width
   function spawnMoving() {
     const top = stack[stack.length - 1];
     movingW = top.w;
     // Enter from the edge it was heading toward
     movingX = movingDir > 0 ? 0 : WORLD_W - movingW;
-    // Speed rises 4% per placed block, capped
-    speed = Math.min(MAX_SPEED, START_SPEED * Math.pow(SPEED_GROWTH, score));
+    // Speed rises per placed block (score = blocks placed), capped
+    speed = Math.min(MAX_SPEED, cfg.startSpeed * Math.pow(cfg.speedGrowth, score));
     movingSeed = newSeed();   // each new sliding floor gets its own look
     movingActive = true;
   }
@@ -618,15 +809,15 @@
     // Difference of left edges. Both blocks have the same width here.
     const diff = movingX - top.x;
 
-    if (Math.abs(diff) < PERFECT_TOL) {
+    if (Math.abs(diff) < cfg.perfectTol) {
       // ---- PERFECT: snap to the block below, nothing is cut ----
       combo++;
       let x = top.x;
       let w = top.w;
 
-      // Every 3 perfects in a row, grow the block by 10 px (capped at base width)
-      if (combo % PERFECT_STREAK === 0 && w < BASE_W) {
-        const newW = Math.min(BASE_W, w + GROW_AMOUNT);
+      // Every 3 perfects in a row, grow the block by 10 px (capped at the Level's start width)
+      if (combo % PERFECT_STREAK === 0 && w < cfg.startWidth) {
+        const newW = Math.min(cfg.startWidth, w + GROW_AMOUNT);
         x = clamp(x - (newW - w) / 2, 0, WORLD_W - newW); // grow from the center
         w = newW;
       }
@@ -673,7 +864,23 @@
     }
 
     score = stack.length - 1;   // score = blocks the player placed (base not counted)
+    if (levelNo && score >= cfg.goal) {
+      levelCleared();           // Goal reached: the Level ends here
+      return;
+    }
     spawnMoving();              // next block starts sliding
+  }
+
+  // Goal reached in a Level: save progress and show the cleared panel after a short pause
+  function levelCleared() {
+    state = 'cleared';
+    movingActive = false;
+    saveLevelProgress(levelNo);
+    const last = levelNo >= LEVELS.length;
+    clearTitleEl.textContent = last ? 'All Levels cleared' : 'Level cleared';
+    clearNextBtn.hidden = last;
+    clearEndlessBtn.hidden = !last;
+    overDelay = 0.6;
   }
 
   // Missed completely: the whole sliding block falls, then the game-over panel shows
@@ -697,15 +904,33 @@
     shake(8);
     beep(160, 'square', 0.35, 0.08);
 
-    if (score > best) {
-      best = score;
-      saveBest();
+    if (levelNo) {
+      // Level failed: progress stays, Retry or Levels
+      lfailStatsEl.textContent = score + ' / ' + cfg.goal;
+    } else {
+      if (score > best) {
+        best = score;
+        saveBest();
+      }
+      overScoreEl.textContent = score;
+      overBestEl.textContent = best;
     }
-    overScoreEl.textContent = score;
-    overBestEl.textContent = best;
 
     // Wait a moment before showing the panel so a stray tap can't restart the game
     overDelay = 0.6;
+  }
+
+  // Which end panel to show: Level cleared, Level failed, or Endless game over
+  function endPanel() {
+    if (state === 'cleared') return 'clear';
+    return levelNo ? 'lfail' : 'over';
+  }
+
+  // Pause when the page is hidden during a Run; Resume continues it
+  function resume() {
+    ensureAudio();
+    state = 'play';
+    showOverlay('none');
   }
 
   // =========================================================
@@ -734,11 +959,11 @@
       camTarget = Math.min(0, blockY(stack.length) - FOCUS_Y * worldH);
     }
 
-    // Game over pause before the panel appears
-    if (state === 'over' && overDelay > 0) {
+    // Game over or Level cleared pause before the panel appears
+    if ((state === 'over' || state === 'cleared') && overDelay > 0) {
       overDelay -= dt;
       if (overDelay <= 0) {
-        showOverlay('over');
+        showOverlay(endPanel());
       }
     }
 
@@ -1192,9 +1417,8 @@
 
     // ---- Score HUD: drawn in CSS pixel space, big at top center ----
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    if (state === 'play') {
+    if (state === 'play' || state === 'paused') {
       const cx = WORLD_W * scale / 2;
-      ctx.font = 'bold 64px Fredoka, system-ui, sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'top';
       ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
@@ -1202,7 +1426,15 @@
       ctx.shadowColor = 'rgba(0, 0, 0, 0.35)';
       ctx.shadowBlur = 8;
       ctx.shadowOffsetY = 2;
-      ctx.fillText(String(score), cx, 20);
+      if (levelNo) {
+        ctx.font = 'bold 20px Fredoka, system-ui, sans-serif';
+        ctx.fillText('Level ' + levelNo, cx, safeTop + 12);
+        ctx.font = 'bold 48px Fredoka, system-ui, sans-serif';
+        ctx.fillText(score + ' / ' + cfg.goal, cx, safeTop + 36);
+      } else {
+        ctx.font = 'bold 64px Fredoka, system-ui, sans-serif';
+        ctx.fillText(String(score), cx, safeTop + 20);
+      }
       ctx.shadowColor = 'transparent';
       ctx.shadowBlur = 0;
       ctx.shadowOffsetY = 0;
@@ -1238,8 +1470,30 @@
     placeBlock(null);
   });
 
-  menuBtn.addEventListener('click', startGame);
-  overBtn.addEventListener('click', startGame);
+  // Overlay buttons act on 'click'; state is not 'play' while they show, so
+  // the tap that presses them never reaches placeBlock.
+  document.getElementById('menuLevelsBtn').addEventListener('click', openLevels);
+  document.getElementById('menuEndlessBtn').addEventListener('click', startEndless);
+  document.getElementById('levelsBackBtn').addEventListener('click', () => {
+    resetScene();
+    state = 'menu';
+    showOverlay('menu');
+  });
+  document.getElementById('overBtn').addEventListener('click', startEndless);
+  clearNextBtn.addEventListener('click', () => startLevel(levelNo + 1));
+  clearEndlessBtn.addEventListener('click', startEndless);
+  document.getElementById('clearLevelsBtn').addEventListener('click', openLevels);
+  document.getElementById('retryBtn').addEventListener('click', () => startLevel(levelNo));
+  document.getElementById('lfailLevelsBtn').addEventListener('click', openLevels);
+  document.getElementById('resumeBtn').addEventListener('click', resume);
+
+  // Phone or tab switch: pause a Run. It stays paused until the player taps Resume.
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && state === 'play') {
+      state = 'paused';
+      showOverlay('pause');
+    }
+  });
 
   // =========================================================
   // 13. RESIZE: keep the canvas matched to its container
@@ -1254,6 +1508,7 @@
   // 14. START UP AND GAME LOOP
   // =========================================================
   best = loadBest();
+  levelProgress = loadLevelProgress();
   menuBestEl.textContent = best;
   resize();
   resetStack();          // show the base block behind the menu
