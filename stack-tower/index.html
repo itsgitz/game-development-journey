@@ -14,6 +14,8 @@
 
   * { box-sizing: border-box; }
 
+  html { overscroll-behavior: none; }
+
   body {
     margin: 0;
     min-height: 100vh;
@@ -58,8 +60,8 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    justify-content: safe center;
     overflow-y: auto;
+    overscroll-behavior: none;
     touch-action: pan-y;
     -webkit-overflow-scrolling: touch;
     gap: 14px;
@@ -69,6 +71,20 @@
   }
 
   .overlay.hidden { display: none; }
+
+  /* Auto margins center short content but never clip the top when it overflows */
+  .overlay > :first-child { margin-top: auto; }
+  .overlay > :last-child { margin-bottom: auto; }
+
+  ol.howto {
+    margin: 0;
+    padding-left: 1.2em;
+    max-width: 320px;
+    font-size: 17px;
+    line-height: 1.35;
+    text-align: left;
+  }
+  .howto li { margin-bottom: 8px; }
 
   .overlay h1 { margin: 0; font-size: 44px; letter-spacing: 1px; }
   .overlay h2 { margin: 0; font-size: 36px; }
@@ -141,7 +157,7 @@
 
   /* Short landscape phones: tighter gaps so Level select and Back fit */
   @media (max-height: 480px) {
-    .overlay { gap: 6px; }
+    .overlay { gap: 6px; padding-top: calc(12px + env(safe-area-inset-top)); padding-bottom: calc(12px + env(safe-area-inset-bottom)); }
     .overlay h2 { font-size: 24px; }
     .level-grid { gap: 6px; }
     .tile { min-height: 48px; }
@@ -160,6 +176,7 @@
     <p class="stats">Best <span id="menuBest">0</span></p>
     <button id="menuLevelsBtn" class="big" type="button">Levels</button>
     <button id="menuEndlessBtn" class="big" type="button">Endless</button>
+    <button id="menuHowBtn" class="big" type="button">How to play</button>
   </div>
 
   <div id="levels" class="overlay hidden">
@@ -191,6 +208,17 @@
   <div id="pause" class="overlay hidden">
     <h2>Paused</h2>
     <button id="resumeBtn" class="big" type="button">Resume</button>
+  </div>
+
+  <div id="howto" class="overlay hidden">
+    <h2>How to play</h2>
+    <ol class="howto">
+      <li><b>Tap</b> or press <b>Space</b> to drop the Block.</li>
+      <li>Only the part that lands on the tower stays. The rest falls off.</li>
+      <li>Land exactly on the Block below for a <b>Perfect</b>. Three in a row make the Block wider.</li>
+      <li><b>Levels:</b> stack the Goal number of Blocks to clear a Level and open the next one. <b>Endless:</b> stack as high as you can.</li>
+    </ol>
+    <button id="howBackBtn" class="big" type="button">Back</button>
   </div>
 </div>
 
@@ -352,10 +380,11 @@
     shakeT = 0.25;
   }
 
-  // Show one overlay: 'menu', 'levels', 'over', 'clear', 'lfail', 'pause', or 'none' (all hidden)
+  // Show one overlay: 'menu', 'levels', 'howto', 'over', 'clear', 'lfail', 'pause', or 'none' (all hidden)
   function showOverlay(which) {
     menuEl.classList.toggle('hidden', which !== 'menu');
     levelsEl.classList.toggle('hidden', which !== 'levels');
+    document.getElementById('howto').classList.toggle('hidden', which !== 'howto');
     overEl.classList.toggle('hidden', which !== 'over');
     clearEl.classList.toggle('hidden', which !== 'clear');
     lfailEl.classList.toggle('hidden', which !== 'lfail');
@@ -1474,11 +1503,14 @@
   // the tap that presses them never reaches placeBlock.
   document.getElementById('menuLevelsBtn').addEventListener('click', openLevels);
   document.getElementById('menuEndlessBtn').addEventListener('click', startEndless);
-  document.getElementById('levelsBackBtn').addEventListener('click', () => {
+  const menuBack = () => {
     resetScene();
     state = 'menu';
     showOverlay('menu');
-  });
+  };
+  document.getElementById('levelsBackBtn').addEventListener('click', menuBack);
+  document.getElementById('menuHowBtn').addEventListener('click', () => showOverlay('howto'));
+  document.getElementById('howBackBtn').addEventListener('click', menuBack);
   document.getElementById('overBtn').addEventListener('click', startEndless);
   clearNextBtn.addEventListener('click', () => startLevel(levelNo + 1));
   clearEndlessBtn.addEventListener('click', startEndless);
